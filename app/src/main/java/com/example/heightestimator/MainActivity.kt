@@ -1,0 +1,431 @@
+package com.example.heightestimator
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.mlkit.vision.MlKitAnalyzer
+import androidx.camera.view.CameraController.COORDINATE_SYSTEM_VIEW_REFERENCED
+import androidx.camera.view.LifecycleCameraController
+import androidx.camera.view.PreviewView
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.FlipCameraAndroid
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import com.google.mlkit.vision.pose.Pose
+import com.google.mlkit.vision.pose.PoseDetection
+import com.google.mlkit.vision.pose.PoseLandmark
+import com.google.mlkit.vision.pose.accurate.AccuratePoseDetectorOptions
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent { MLKitHeightApp() }
+    }
+}
+
+enum class AppState { CALIBRATION_MARK, CALIBRATION_INPUT, MEASUREMENT }
+
+@Composable
+fun MLKitHeightApp() {
+    val context = LocalContext.current
+    var hasPermission by remember { mutableStateOf(false) }
+
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        hasPermission = it
+    }
+
+    LaunchedEffect(Unit) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            hasPermission = true
+        } else {
+            launcher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    if (hasPermission) {
+        PoseCameraScreen()
+    } else {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Text(
+                    "Camera Permission Required",
+                    style = MaterialTheme.typography.headlineMedium
+                )
+                Text(
+                    "This app needs camera access to estimate height",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Button(onClick = {
+                    launcher.launch(Manifest.permission.CAMERA)
+                }) {
+                    Text("Grant Permission")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PoseCameraScreen() {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val executor: ExecutorService = remember { Executors.newSingleThreadExecutor() }
+
+    // ── State ──
+    var appState by remember { mutableStateOf(AppState.CALIBRATION_MARK) }
+    var refPoints by remember { mutableStateOf(listOf<Offset>()) }
+    var inputHeight by remember { mutableStateOf("") }
+    var pixelsPerCm by remember { mutableFloatStateOf(0f) }
+    var isBackCamera by remember { mutableStateOf(true) }
+
+    // Live Pose Data
+    var detectedPose by remember { mutableStateOf<Pose?>(null) }
+    
+    // ── COORDINATE TRANSFORMATION STATE ──
+    var previewWidth by remember { mutableIntStateOf(0) }
+    var previewHeight by remember { mutableIntStateOf(0) }
+    var sensorWidth by remember { mutableIntStateOf(0) }
+    var sensorHeight by remember { mutableIntStateOf(0) }
+    var sensorRotation by remember { mutableIntStateOf(0) }
+
+    // ── Setup Pose Detector ──
+    val poseDetector = remember {
+        val options = AccuratePoseDetectorOptions.Builder()
+            .setDetectorMode(AccuratePoseDetectorOptions.STREAM_MODE)
+            .setPreferredHardwareConfigs(AccuratePoseDetectorOptions.CPU_GPU)
+            .build()
+        PoseDetection.getClient(options)
+    }
+
+    // ── Camera Controller ──
+    val cameraController = remember {
+        LifecycleCameraController(context).apply {
+            setEnabledUseCases(
+                LifecycleCameraController.IMAGE_ANALYSIS or
+                LifecycleCameraController.IMAGE_CAPTURE
+            )
+            cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
+        }
+    }
+
+    LaunchedEffect(isBackCamera) {
+        cameraController.cameraSelector = if (isBackCamera) {
+            CameraSelector.DEFAULT_BACK_CAMERA
+        } else {
+            CameraSelector.DEFAULT_FRONT_CAMERA
+        }
+    }
+
+    // ── TRANSFORM LOGIC ──
+    fun transformPoint(x: Float, y: Float): Offset {
+        if (sensorWidth == 0 || sensorHeight == 0 || previewWidth == 0 || previewHeight == 0) {
+            return Offset(x, y)
+        }
+
+        // 1. SWAP DIMENSIONS IF ROTATED
+        // If camera is rotated 90 or 270 (Portrait), the "Logic Width" is actually the Sensor Height.
+        val isPortrait = sensorRotation == 90 || sensorRotation == 270
+        val effectiveWidth = if (isPortrait) sensorHeight.toFloat() else sensorWidth.toFloat()
+        val effectiveHeight = if (isPortrait) sensorWidth.toFloat() else sensorHeight.toFloat()
+
+        // 2. Calculate Scale (Center Crop / Aspect Fill)
+        val widthRatio = previewWidth.toFloat() / effectiveWidth
+        val heightRatio = previewHeight.toFloat() / effectiveHeight
+        val scaleFactor = maxOf(widthRatio, heightRatio) 
+
+        // 3. Scale the point
+        val scaledX = x * scaleFactor
+        val scaledY = y * scaleFactor
+
+        // 4. Center the result
+        val scaledImageWidth = effectiveWidth * scaleFactor
+        val scaledImageHeight = effectiveHeight * scaleFactor
+        val offsetX = (scaledImageWidth - previewWidth) / 2f
+        val offsetY = (scaledImageHeight - previewHeight) / 2f
+
+        return Offset(scaledX - offsetX, scaledY - offsetY)
+    }
+
+    // ── Height Calculation ──
+    fun getImprovedPersonHeightPx(pose: Pose): Float? {
+        val leftEye = pose.getPoseLandmark(PoseLandmark.LEFT_EYE)
+        val rightEye = pose.getPoseLandmark(PoseLandmark.RIGHT_EYE)
+        val nose = pose.getPoseLandmark(PoseLandmark.NOSE)
+        val leftHeel = pose.getPoseLandmark(PoseLandmark.LEFT_HEEL)
+        val rightHeel = pose.getPoseLandmark(PoseLandmark.RIGHT_HEEL)
+
+        if (leftEye == null || rightEye == null || nose == null || leftHeel == null || rightHeel == null) return null
+
+        // TRANSFORM ALL POINTS FIRST
+        val lHeel = transformPoint(leftHeel.position.x, leftHeel.position.y)
+        val rHeel = transformPoint(rightHeel.position.x, rightHeel.position.y)
+        val lEye = transformPoint(leftEye.position.x, leftEye.position.y)
+        val rEye = transformPoint(rightEye.position.x, rightEye.position.y)
+        val n = transformPoint(nose.position.x, nose.position.y)
+
+        // 1. Bottom: Avg Heels + SHOE BUFFER
+        val avgHeelY = (lHeel.y + rHeel.y) / 2f
+        // Using the nose-to-eye distance as a "unit" of scale
+        val faceUnit = abs(n.y - ((lEye.y + rEye.y) / 2f))
+        
+        // Add 0.5 units downwards to account for shoe sole / ground contact
+        val estimatedBottomY = avgHeelY + (faceUnit * 0.5f)
+
+        // 2. Top: AGGRESSIVE EXTRAPOLATION
+        // 3.8 to cover forehead + skull + hair.
+        val avgEyeY = (lEye.y + rEye.y) / 2f
+        val estimatedTopY = avgEyeY - (faceUnit * 3.8f)
+
+        return abs(estimatedBottomY - estimatedTopY)
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+
+        // 1. Camera Preview
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                PreviewView(ctx).apply {
+                    this.controller = cameraController
+                    cameraController.bindToLifecycle(lifecycleOwner)
+                    implementationMode = PreviewView.ImplementationMode.COMPATIBLE 
+
+                    post {
+                        previewWidth = width
+                        previewHeight = height
+                    }
+
+                    cameraController.setImageAnalysisAnalyzer(
+                        ContextCompat.getMainExecutor(ctx),
+                        { imageProxy ->
+                            // Update Sensor Dims & Rotation dynamically
+                            val rotation = imageProxy.imageInfo.rotationDegrees
+                            if (sensorWidth != imageProxy.width || sensorRotation != rotation) {
+                                sensorWidth = imageProxy.width
+                                sensorHeight = imageProxy.height
+                                sensorRotation = rotation
+                            }
+                            
+                            val mlKitAnalyzer = MlKitAnalyzer(
+                                listOf(poseDetector),
+                                ImageAnalysis.COORDINATE_SYSTEM_ORIGINAL,
+                                ContextCompat.getMainExecutor(ctx)
+                            ) { result: MlKitAnalyzer.Result? ->
+                                val poseResult = result?.getValue(poseDetector)
+                                if (poseResult != null && poseResult.allPoseLandmarks.isNotEmpty()) {
+                                    detectedPose = poseResult
+                                } else {
+                                    detectedPose = null
+                                }
+                            }
+                            mlKitAnalyzer.analyze(imageProxy)
+                        }
+                    )
+                }
+            }
+        )
+
+        // 2. Overlay
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(appState) {
+                    detectTapGestures { offset ->
+                        if (appState == AppState.CALIBRATION_MARK) {
+                            if (refPoints.size < 2) refPoints = refPoints + offset
+                            if (refPoints.size == 2) appState = AppState.CALIBRATION_INPUT
+                        }
+                    }
+                }
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                // A. Calibration Lines
+                if (refPoints.isNotEmpty()) {
+                    refPoints.forEach { drawCircle(Color.Green, 20f, it) }
+                    if (refPoints.size == 2) {
+                        drawLine(Color.Green, refPoints[0], refPoints[1], strokeWidth = 8f)
+                    }
+                }
+
+                // B. Skeleton
+                if (detectedPose != null) {
+                    val p = detectedPose!!
+                    
+                    // Draw Skeleton Connections
+                    fun connect(l1: Int, l2: Int) {
+                        val p1 = p.getPoseLandmark(l1)
+                        val p2 = p.getPoseLandmark(l2)
+                        if (p1 != null && p2 != null) {
+                            // Apply Transform here!
+                            val t1 = transformPoint(p1.position.x, p1.position.y)
+                            val t2 = transformPoint(p2.position.x, p2.position.y)
+                            drawLine(Color.Cyan.copy(alpha=0.6f), t1, t2, strokeWidth = 6f)
+                        }
+                    }
+                    connect(PoseLandmark.LEFT_SHOULDER, PoseLandmark.RIGHT_SHOULDER)
+                    connect(PoseLandmark.LEFT_SHOULDER, PoseLandmark.LEFT_HIP)
+                    connect(PoseLandmark.RIGHT_SHOULDER, PoseLandmark.RIGHT_HIP)
+                    connect(PoseLandmark.LEFT_HIP, PoseLandmark.LEFT_KNEE)
+                    connect(PoseLandmark.RIGHT_HIP, PoseLandmark.RIGHT_KNEE)
+                    connect(PoseLandmark.LEFT_KNEE, PoseLandmark.LEFT_HEEL)
+                    connect(PoseLandmark.RIGHT_KNEE, PoseLandmark.RIGHT_HEEL)
+
+                    // Draw Landmarks
+                    p.allPoseLandmarks.forEach { lm ->
+                        val t = transformPoint(lm.position.x, lm.position.y)
+                        drawCircle(Color.Cyan, 12f, t)
+                    }
+
+                    // C. Measurement Line
+                    if (appState == AppState.MEASUREMENT) {
+                        val hPx = getImprovedPersonHeightPx(p)
+                        if (hPx != null) {
+                            val leftEye = p.getPoseLandmark(PoseLandmark.LEFT_EYE)!!
+                            val leftHeel = p.getPoseLandmark(PoseLandmark.LEFT_HEEL)!!
+                            
+                            val tEye = transformPoint(leftEye.position.x, leftEye.position.y)
+                            val tHeel = transformPoint(leftHeel.position.x, leftHeel.position.y)
+                            
+                            // Draw Ruler
+                            val x = tEye.x - 80f
+                            drawLine(Color.Yellow, Offset(x, tEye.y), Offset(x, tHeel.y), 12f)
+                            drawLine(Color.Red, Offset(x-30, tEye.y), Offset(x+30, tEye.y), 8f)
+                            drawLine(Color.Red, Offset(x-30, tHeel.y), Offset(x+30, tHeel.y), 8f)
+                        }
+                    }
+                }
+            }
+        }
+        // 3. Camera Flip Button
+        FloatingActionButton(
+            onClick = { isBackCamera = !isBackCamera },
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(16.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Filled.FlipCameraAndroid,
+                contentDescription = "Flip Camera"
+            )
+        }
+
+        // 3. UI Layer
+        Column(
+            modifier = Modifier.align(Alignment.BottomCenter).padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            // Debug info to verify rotation fix
+            Text(
+                "Debug: Cam ${sensorWidth}x${sensorHeight} Rot:$sensorRotation", 
+                color = Color.Gray, fontSize = 10.sp
+            )
+            
+            
+
+            Surface(
+                color = Color.Black.copy(0.7f),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Column(Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    when(appState) {
+                        AppState.CALIBRATION_MARK -> {
+                            Text("1. Place Ref Object at FEET", color = Color.White)
+                            Text("2. Tap TOP and BOTTOM", color = Color.Yellow)
+                        }
+                        AppState.CALIBRATION_INPUT -> {
+                            Text("Enter Ref Object Height", color = Color.Yellow)
+                        }
+                        AppState.MEASUREMENT -> {
+                            if (detectedPose == null) {
+                                Text("No person detected", color = Color.Red)
+                            } else {
+                                // Calculate CM
+                                val pxH = getImprovedPersonHeightPx(detectedPose!!) ?: 0f
+                                if (pixelsPerCm > 0) {
+                                    val cm = pxH / pixelsPerCm
+                                    Text("Height: %.1f cm".format(cm),
+                                        style = MaterialTheme.typography.displaySmall,
+                                        color = Color.Green
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            
+            Spacer(Modifier.height(16.dp))
+
+            if (appState == AppState.CALIBRATION_INPUT) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextField(
+                        value = inputHeight,
+                        onValueChange = { inputHeight = it },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        placeholder = { Text("cm") },
+                        modifier = Modifier.width(100.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Button(onClick = {
+                        val h = inputHeight.toFloatOrNull()
+                        if (h != null && h > 0 && refPoints.size == 2) {
+                            val distPx = sqrt(
+                                (refPoints[0].x - refPoints[1].x).let { it*it } + 
+                                (refPoints[0].y - refPoints[1].y).let { it*it }
+                            )
+                            pixelsPerCm = distPx / h
+                            appState = AppState.MEASUREMENT
+                        }
+                    }) { Text("Done") }
+                }
+            }
+            
+             if (appState == AppState.MEASUREMENT) {
+                Button(onClick = {
+                    appState = AppState.CALIBRATION_MARK
+                    refPoints = emptyList()
+                    pixelsPerCm = 0f
+                }) { Text("Recalibrate") }
+            }
+        }
+    }
+}
