@@ -26,6 +26,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FlipCameraAndroid
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -155,6 +157,7 @@ fun PoseCameraScreen() {
     var inputHeight by remember { mutableStateOf("") }
     var pixelsPerCm by remember { mutableFloatStateOf(0f) }
     var isBackCamera by remember { mutableStateOf(true) }
+    var showCalibrationUI by remember { mutableStateOf(true) }
 
     // Live Pose Data
     var detectedPose by remember { mutableStateOf<Pose?>(null) }
@@ -400,6 +403,18 @@ fun PoseCameraScreen() {
                 }
             }
             
+            // Toggle UI Visibility Button
+            FloatingActionButton(
+                onClick = { showCalibrationUI = !showCalibrationUI },
+                containerColor = MaterialTheme.colorScheme.secondaryContainer
+            ) {
+                Icon(
+                    imageVector = if (showCalibrationUI) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                    contentDescription = if (showCalibrationUI) "Hide Instructions" else "Show Instructions",
+                    tint = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+            }
+            
             // Camera Flip Button
             FloatingActionButton(
                 onClick = { isBackCamera = !isBackCamera },
@@ -413,180 +428,182 @@ fun PoseCameraScreen() {
         }
 
         // 3. UI Layer
-        Column(
-            modifier = Modifier.align(Alignment.BottomCenter).padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            // Debug info to verify rotation fix
-            Text(
-                "Debug: Cam ${sensorWidth}x${sensorHeight} Rot:$sensorRotation", 
-                color = Color.Gray, fontSize = 10.sp
-            )
-            
-            
-
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f)
-                ),
-                shape = RoundedCornerShape(16.dp),
-                elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
+        if (showCalibrationUI) {
+            Column(
+                modifier = Modifier.align(Alignment.BottomCenter).padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Column(
-                    Modifier.padding(20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    when(appState) {
-                        AppState.CALIBRATION_MARK -> {
-                            Text(
-                                "📏 Calibration Setup",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Divider(modifier = Modifier.padding(vertical = 8.dp))
-                            Text(
-                                "1. Place reference object at foot level",
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                "2. Tap TOP and BOTTOM of object",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            if (refPoints.isNotEmpty()) {
-                                Text(
-                                    "✓ Point ${refPoints.size}/2 marked",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.tertiary
-                                )
-                            }
-                        }
-                        AppState.CALIBRATION_INPUT -> {
-                            Text(
-                                "Enter Reference Height",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        AppState.MEASUREMENT -> {
-                            if (detectedPose == null) {
-                                Text(
-                                    "⚠️ No person detected",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.error
-                                )
-                                Text(
-                                    "Stand in front of camera",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            } else {
-                                // Calculate CM
-                                val pxH = getImprovedPersonHeightPx(detectedPose!!) ?: 0f
-                                if (pixelsPerCm > 0) {
-                                    val cm = pxH / pixelsPerCm
-                                    Text(
-                                        "Height Estimation",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        "%.1f cm".format(cm),
-                                        style = MaterialTheme.typography.displayLarge,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                    Text(
-                                        "(%.2f ft)".format(cm / 30.48),
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            
-            Spacer(Modifier.height(16.dp))
+                // Debug info to verify rotation fix
+                Text(
+                    "Debug: Cam ${sensorWidth}x${sensorHeight} Rot:$sensorRotation", 
+                    color = Color.Gray, fontSize = 10.sp
+                )
+                
+                
 
-            if (appState == AppState.CALIBRATION_INPUT) {
                 Card(
                     colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer
+                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f)
                     ),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = RoundedCornerShape(16.dp),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
                 ) {
                     Column(
-                        modifier = Modifier.padding(16.dp),
+                        Modifier.padding(20.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        OutlinedTextField(
-                            value = inputHeight,
-                            onValueChange = { inputHeight = it },
-                            label = { Text("Height in cm") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.width(160.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                focusedLabelColor = MaterialTheme.colorScheme.primary
-                            )
-                        )
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = {
-                                    appState = AppState.CALIBRATION_MARK
-                                    refPoints = emptyList()
-                                    inputHeight = ""
-                                }
-                            ) {
-                                Text("Back")
-                            }
-                            Button(
-                                onClick = {
-                                    val h = inputHeight.toFloatOrNull()
-                                    if (h != null && h > 0 && refPoints.size == 2) {
-                                        val distPx = sqrt(
-                                            (refPoints[0].x - refPoints[1].x).let { it*it } + 
-                                            (refPoints[0].y - refPoints[1].y).let { it*it }
-                                        )
-                                        pixelsPerCm = distPx / h
-                                        appState = AppState.MEASUREMENT
-                                    }
-                                },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.primary
+                        when(appState) {
+                            AppState.CALIBRATION_MARK -> {
+                                Text(
+                                    "Calibration Setup",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = MaterialTheme.colorScheme.primary
                                 )
-                            ) {
-                                Text("Confirm")
+                                Divider(modifier = Modifier.padding(vertical = 8.dp))
+                                Text(
+                                    "Place reference object at foot level",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    "Tap TOP and BOTTOM of object",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                if (refPoints.isNotEmpty()) {
+                                    Text(
+                                        "✓ Point ${refPoints.size}/2 marked",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.tertiary
+                                    )
+                                }
+                            }
+                            AppState.CALIBRATION_INPUT -> {
+                                Text(
+                                    "Enter Reference Height",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            AppState.MEASUREMENT -> {
+                                if (detectedPose == null) {
+                                    Text(
+                                        "⚠️ No person detected",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                    Text(
+                                        "Stand in front of camera",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                } else {
+                                    // Calculate CM
+                                    val pxH = getImprovedPersonHeightPx(detectedPose!!) ?: 0f
+                                    if (pixelsPerCm > 0) {
+                                        val cm = pxH / pixelsPerCm
+                                        Text(
+                                            "Height Estimation",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            "%.1f cm".format(cm),
+                                            style = MaterialTheme.typography.displayLarge,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        Text(
+                                            "(%.2f ft)".format(cm / 30.48),
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
-            }
-            
-            if (appState == AppState.MEASUREMENT) {
-                Button(
-                    onClick = {
-                        appState = AppState.CALIBRATION_MARK
-                        refPoints = emptyList()
-                        pixelsPerCm = 0f
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.secondary
-                    )
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Refresh,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text("Recalibrate")
+                
+                Spacer(Modifier.height(16.dp))
+
+                if (appState == AppState.CALIBRATION_INPUT) {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer
+                        ),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = inputHeight,
+                                onValueChange = { inputHeight = it },
+                                label = { Text("Height in cm") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.width(160.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = MaterialTheme.colorScheme.primary,
+                                    focusedLabelColor = MaterialTheme.colorScheme.primary
+                                )
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        appState = AppState.CALIBRATION_MARK
+                                        refPoints = emptyList()
+                                        inputHeight = ""
+                                    }
+                                ) {
+                                    Text("Back")
+                                }
+                                Button(
+                                    onClick = {
+                                        val h = inputHeight.toFloatOrNull()
+                                        if (h != null && h > 0 && refPoints.size == 2) {
+                                            val distPx = sqrt(
+                                                (refPoints[0].x - refPoints[1].x).let { it*it } + 
+                                                (refPoints[0].y - refPoints[1].y).let { it*it }
+                                            )
+                                            pixelsPerCm = distPx / h
+                                            appState = AppState.MEASUREMENT
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.primary
+                                    )
+                                ) {
+                                    Text("Confirm")
+                                }
+                            }
+                        }
+                    }
+                }
+                
+                if (appState == AppState.MEASUREMENT) {
+                    Button(
+                        onClick = {
+                            appState = AppState.CALIBRATION_MARK
+                            refPoints = emptyList()
+                            pixelsPerCm = 0f
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.secondary
+                        )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Recalibrate")
+                    }
                 }
             }
         }
