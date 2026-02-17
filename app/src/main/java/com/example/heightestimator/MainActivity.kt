@@ -1,5 +1,6 @@
 package com.example.heightestimator
 
+import com.example.heightestimator.ui.theme.HeightEstimatorTheme
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Bundle
@@ -24,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FlipCameraAndroid
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -34,6 +36,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -52,7 +55,11 @@ import kotlin.math.sqrt
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { MLKitHeightApp() }
+        setContent {
+            HeightEstimatorTheme {
+                MLKitHeightApp()
+            }
+        }
     }
 }
 
@@ -78,26 +85,58 @@ fun MLKitHeightApp() {
     if (hasPermission) {
         PoseCameraScreen()
     } else {
-        Box(
+        Surface(
             modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center
+            color = MaterialTheme.colorScheme.background
         ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
             ) {
-                Text(
-                    "Camera Permission Required",
-                    style = MaterialTheme.typography.headlineMedium
-                )
-                Text(
-                    "This app needs camera access to estimate height",
-                    style = MaterialTheme.typography.bodyMedium
-                )
-                Button(onClick = {
-                    launcher.launch(Manifest.permission.CAMERA)
-                }) {
-                    Text("Grant Permission")
+                Card(
+                    modifier = Modifier.padding(24.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surface
+                    ),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(20.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.FlipCameraAndroid,
+                            contentDescription = "Camera",
+                            modifier = Modifier.size(64.dp),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            "Camera Permission Required",
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            "This app uses your camera to detect poses and estimate height accurately. Camera access is required for the app to function.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
+                        Button(
+                            onClick = { launcher.launch(Manifest.permission.CAMERA) },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary
+                            )
+                        ) {
+                            Text(
+                                "Grant Camera Permission",
+                                style = MaterialTheme.typography.labelLarge,
+                                modifier = Modifier.padding(8.dp)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -280,9 +319,12 @@ fun PoseCameraScreen() {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 // A. Calibration Lines
                 if (refPoints.isNotEmpty()) {
-                    refPoints.forEach { drawCircle(Color.Green, 20f, it) }
+                    refPoints.forEach { 
+                        drawCircle(Color(0xFF00BFA5), 24f, it)
+                        drawCircle(Color.White, 20f, it)
+                    }
                     if (refPoints.size == 2) {
-                        drawLine(Color.Green, refPoints[0], refPoints[1], strokeWidth = 8f)
+                        drawLine(Color(0xFF00BFA5), refPoints[0], refPoints[1], strokeWidth = 10f)
                     }
                 }
 
@@ -298,7 +340,7 @@ fun PoseCameraScreen() {
                             // Apply Transform here!
                             val t1 = transformPoint(p1.position.x, p1.position.y)
                             val t2 = transformPoint(p2.position.x, p2.position.y)
-                            drawLine(Color.Cyan.copy(alpha=0.6f), t1, t2, strokeWidth = 6f)
+                            drawLine(Color(0xFF00BFA5).copy(alpha=0.7f), t1, t2, strokeWidth = 6f)
                         }
                     }
                     connect(PoseLandmark.LEFT_SHOULDER, PoseLandmark.RIGHT_SHOULDER)
@@ -312,7 +354,7 @@ fun PoseCameraScreen() {
                     // Draw Landmarks
                     p.allPoseLandmarks.forEach { lm ->
                         val t = transformPoint(lm.position.x, lm.position.y)
-                        drawCircle(Color.Cyan, 12f, t)
+                        drawCircle(Color(0xFF00BFA5), 12f, t)
                     }
 
                     // C. Measurement Line
@@ -335,17 +377,39 @@ fun PoseCameraScreen() {
                 }
             }
         }
-        // 3. Camera Flip Button
-        FloatingActionButton(
-            onClick = { isBackCamera = !isBackCamera },
+        // 3. Camera Controls
+        Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(16.dp)
+                .padding(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Icon(
-                imageVector = Icons.Filled.FlipCameraAndroid,
-                contentDescription = "Flip Camera"
-            )
+            // Recalibrate/Back button during calibration
+            if (appState == AppState.CALIBRATION_MARK && refPoints.isNotEmpty()) {
+                FloatingActionButton(
+                    onClick = {
+                        refPoints = emptyList()
+                        pixelsPerCm = 0f
+                    },
+                    containerColor = MaterialTheme.colorScheme.secondary
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Refresh,
+                        contentDescription = "Recalibrate"
+                    )
+                }
+            }
+            
+            // Camera Flip Button
+            FloatingActionButton(
+                onClick = { isBackCamera = !isBackCamera },
+                containerColor = MaterialTheme.colorScheme.primary
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.FlipCameraAndroid,
+                    contentDescription = "Flip Camera"
+                )
+            }
         }
 
         // 3. UI Layer
@@ -361,30 +425,82 @@ fun PoseCameraScreen() {
             
             
 
-            Surface(
-                color = Color.Black.copy(0.7f),
-                shape = RoundedCornerShape(12.dp)
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f)
+                ),
+                shape = RoundedCornerShape(16.dp),
+                elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
             ) {
-                Column(Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(
+                    Modifier.padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     when(appState) {
                         AppState.CALIBRATION_MARK -> {
-                            Text("1. Place Ref Object at FEET", color = Color.White)
-                            Text("2. Tap TOP and BOTTOM", color = Color.Yellow)
+                            Text(
+                                "📏 Calibration Setup",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Divider(modifier = Modifier.padding(vertical = 8.dp))
+                            Text(
+                                "1. Place reference object at foot level",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                "2. Tap TOP and BOTTOM of object",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            if (refPoints.isNotEmpty()) {
+                                Text(
+                                    "✓ Point ${refPoints.size}/2 marked",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.tertiary
+                                )
+                            }
                         }
                         AppState.CALIBRATION_INPUT -> {
-                            Text("Enter Ref Object Height", color = Color.Yellow)
+                            Text(
+                                "Enter Reference Height",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.primary
+                            )
                         }
                         AppState.MEASUREMENT -> {
                             if (detectedPose == null) {
-                                Text("No person detected", color = Color.Red)
+                                Text(
+                                    "⚠️ No person detected",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                                Text(
+                                    "Stand in front of camera",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             } else {
                                 // Calculate CM
                                 val pxH = getImprovedPersonHeightPx(detectedPose!!) ?: 0f
                                 if (pixelsPerCm > 0) {
                                     val cm = pxH / pixelsPerCm
-                                    Text("Height: %.1f cm".format(cm),
-                                        style = MaterialTheme.typography.displaySmall,
-                                        color = Color.Green
+                                    Text(
+                                        "Height Estimation",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        "%.1f cm".format(cm),
+                                        style = MaterialTheme.typography.displayLarge,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        "(%.2f ft)".format(cm / 30.48),
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
@@ -396,35 +512,82 @@ fun PoseCameraScreen() {
             Spacer(Modifier.height(16.dp))
 
             if (appState == AppState.CALIBRATION_INPUT) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextField(
-                        value = inputHeight,
-                        onValueChange = { inputHeight = it },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        placeholder = { Text("cm") },
-                        modifier = Modifier.width(100.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Button(onClick = {
-                        val h = inputHeight.toFloatOrNull()
-                        if (h != null && h > 0 && refPoints.size == 2) {
-                            val distPx = sqrt(
-                                (refPoints[0].x - refPoints[1].x).let { it*it } + 
-                                (refPoints[0].y - refPoints[1].y).let { it*it }
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer
+                    ),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = inputHeight,
+                            onValueChange = { inputHeight = it },
+                            label = { Text("Height in cm") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.width(160.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                                focusedLabelColor = MaterialTheme.colorScheme.primary
                             )
-                            pixelsPerCm = distPx / h
-                            appState = AppState.MEASUREMENT
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    appState = AppState.CALIBRATION_MARK
+                                    refPoints = emptyList()
+                                    inputHeight = ""
+                                }
+                            ) {
+                                Text("Back")
+                            }
+                            Button(
+                                onClick = {
+                                    val h = inputHeight.toFloatOrNull()
+                                    if (h != null && h > 0 && refPoints.size == 2) {
+                                        val distPx = sqrt(
+                                            (refPoints[0].x - refPoints[1].x).let { it*it } + 
+                                            (refPoints[0].y - refPoints[1].y).let { it*it }
+                                        )
+                                        pixelsPerCm = distPx / h
+                                        appState = AppState.MEASUREMENT
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.primary
+                                )
+                            ) {
+                                Text("Confirm")
+                            }
                         }
-                    }) { Text("Done") }
+                    }
                 }
             }
             
-             if (appState == AppState.MEASUREMENT) {
-                Button(onClick = {
-                    appState = AppState.CALIBRATION_MARK
-                    refPoints = emptyList()
-                    pixelsPerCm = 0f
-                }) { Text("Recalibrate") }
+            if (appState == AppState.MEASUREMENT) {
+                Button(
+                    onClick = {
+                        appState = AppState.CALIBRATION_MARK
+                        refPoints = emptyList()
+                        pixelsPerCm = 0f
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.secondary
+                    )
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Recalibrate")
+                }
             }
         }
     }
